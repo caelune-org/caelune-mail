@@ -318,7 +318,7 @@ export function App() {
 
 	const handleSendMail = async (e: React.FormEvent) => {
 		e.preventDefault();
-		if (!selectedAccountId) return;
+		if (!selectedAccountId || selectedAccount?.provider === "caelune") return;
 		setSending(true);
 		try {
 			const to = toInput.split(",").map((s) => s.trim()).filter(Boolean);
@@ -451,7 +451,7 @@ export function App() {
 				<aside className={`${mobileView === "sidebar" ? "flex" : "hidden"} min-h-0 flex-col gap-3 rounded-2xl bg-white p-3 md:flex`}>
 					<button
 						type="button"
-						disabled={!selectedAccount || offline}
+						disabled={!selectedAccount || selectedAccount.provider === "caelune" || offline}
 						onClick={() => {
 							setShowCompose(true);
 							setReplyToId(undefined);
@@ -490,16 +490,18 @@ export function App() {
 									className={`group flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-xs transition ${selectedAccountId === acc.id ? "bg-[#f4f5f7] font-medium text-[#18181b]" : "text-[#52525b] hover:bg-[#fafafa]"}`}
 								>
 									<span className="truncate">{acc.email}</span>
-									<button
-										type="button"
-										onClick={(e) => {
-											e.stopPropagation();
-											api.removeAccount(acc.id).then(refreshAccounts);
-										}}
-										className="hidden rounded p-0.5 text-[#a1a1aa] hover:text-[#dc2626] group-hover:block"
-									>
-										<X className="h-3 w-3" />
-									</button>
+									{acc.provider === "caelune" ? null : (
+										<button
+											type="button"
+											onClick={(e) => {
+												e.stopPropagation();
+												api.removeAccount(acc.id).then(refreshAccounts);
+											}}
+											className="hidden rounded p-0.5 text-[#a1a1aa] hover:text-[#dc2626] group-hover:block"
+										>
+											<X className="h-3 w-3" />
+										</button>
+									)}
 								</div>
 							))}
 						</div>

@@ -1,4 +1,4 @@
-export type MailProvider = "icloud" | "custom";
+export type MailProvider = "icloud" | "custom" | "caelune";
 
 export interface MailAccountPublic {
 	id: string;

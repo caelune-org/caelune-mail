@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { decryptText, encryptText } from "../crypto.ts";
 import { ImapAuthError, ImapClient } from "../imap.ts";
+import { parseRfc822Headers } from "../rfc822.ts";
 import { buildRfc5322Message, sendSmtpMail } from "../smtp.ts";
 import type { ImapFolder, MailAccountPublic, MailHeaderItem, MailProvider, SendMailPayload, WsServerMessage } from "../types.ts";
 
@@ -18,6 +19,33 @@ type AccountRow = {
 	sent_folder: string;
 	trash_folder: string;
 	created_at: number;
+};
+
+type NativeRow = {
+	uid: number;
+	flags: string;
+	size: number;
+	date: string;
+	subject: string;
+	from_addr: string;
+	to_addr: string;
+	message_id: string;
+};
+
+function nativeToHeader(row: NativeRow): MailHeaderItem {
+	const flags = JSON.parse(row.flags) as string[];
+	return {
+		uid: row.uid,
+		flags,
+		seen: flags.includes("\\Seen"),
+		flagged: flags.includes("\\Flagged"),
+		size: row.size,
+		date: row.date,
+		subject: row.subject,
+		from: row.from_addr,
+		to: row.to_addr,
+		messageId: row.message_id,
+	};
 }
 
 interface PooledImap {
@@ -50,6 +78,24 @@ export class MailAccountDO extends DurableObject<Env> {
 					created_at INTEGER NOT NULL
 				)
 			`);
+			ctx.storage.sql.exec(`
+				CREATE TABLE IF NOT EXISTS native_messages (
+					uid INTEGER PRIMARY KEY AUTOINCREMENT,
+					folder TEXT NOT NULL,
+					flags TEXT NOT NULL,
+					size INTEGER NOT NULL,
+					date TEXT NOT NULL,
+					subject TEXT NOT NULL,
+					from_addr TEXT NOT NULL,
+					to_addr TEXT NOT NULL,
+					message_id TEXT NOT NULL,
+					raw BLOB NOT NULL,
+					created_at INTEGER NOT NULL
+				)
+			`);
+			ctx.storage.sql.exec(
+				`CREATE INDEX IF NOT EXISTS idx_native_folder_uid ON native_messages(folder, uid DESC)`,
+			);
 		});
 	}
 
@@ -248,6 +294,96 @@ export class MailAccountDO extends DurableObject<Env> {
 	async deleteMessage(accountId: string, folder: string, uid: number): Promise<void> {
 		const { client } = await this.getImapClient(accountId);
 		await client.deleteMessage(folder, uid);
+	}
+
+	async ingestNative(raw: Uint8Array, envelopeTo: string): Promise<number> {
+		const headers = parseRfc822Headers(raw);
+		const flags = JSON.stringify([]);
+		this.ctx.storage.sql.exec(
+			`INSERT INTO native_messages (
+				folder, flags, size, date, subject, from_addr, to_addr, message_id, raw, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			"INBOX",
+			flags,
+			raw.byteLength,
+			headers.date || new Date().toUTCString(),
+			headers.subject,
+			headers.from,
+			headers.to || envelopeTo,
+			headers.messageId,
+			raw,
+			Date.now(),
+		);
+		const inserted = this.ctx.storage.sql.exec<{ uid: number }>("SELECT last_insert_rowid() AS uid").toArray();
+		const uid = inserted[0]?.uid ?? 0;
+		this.broadcast({ type: "new_mail", accountId: "caelune", folder: "INBOX", exists: uid });
+		return uid;
+	}
+
+	async listNativeFolders(): Promise<ImapFolder[]> {
+		return [
+			{ name: "INBOX", flags: [], role: "inbox" },
+			{ name: "Trash", flags: [], role: "trash" },
+		];
+	}
+
+	async syncNativeHeaders(folder: string, limit = 50, beforeUid?: number): Promise<{ exists: number; items: MailHeaderItem[] }> {
+		const count =
+			this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM native_messages WHERE folder = ?", folder).toArray()[0]
+				?.n ?? 0;
+		const rows = beforeUid
+			? this.ctx.storage.sql
+					.exec<NativeRow>(
+						`SELECT uid, flags, size, date, subject, from_addr, to_addr, message_id
+						 FROM native_messages WHERE folder = ? AND uid < ? ORDER BY uid DESC LIMIT ?`,
+						folder,
+						beforeUid,
+						limit,
+					)
+					.toArray()
+			: this.ctx.storage.sql
+					.exec<NativeRow>(
+						`SELECT uid, flags, size, date, subject, from_addr, to_addr, message_id
+						 FROM native_messages WHERE folder = ? ORDER BY uid DESC LIMIT ?`,
+						folder,
+						limit,
+					)
+					.toArray();
+		return { exists: count, items: rows.map(nativeToHeader) };
+	}
+
+	async fetchNativeRaw(folder: string, uid: number): Promise<Uint8Array> {
+		const row = this.ctx.storage.sql
+			.exec<{ raw: ArrayBuffer | Uint8Array }>("SELECT raw FROM native_messages WHERE folder = ? AND uid = ?", folder, uid)
+			.toArray()[0];
+		if (!row) throw new Error("邮件不存在");
+		return row.raw instanceof Uint8Array ? row.raw : new Uint8Array(row.raw);
+	}
+
+	async setNativeFlags(folder: string, uid: number, flags: string[], mode: "add" | "remove"): Promise<void> {
+		const row = this.ctx.storage.sql
+			.exec<{ flags: string }>("SELECT flags FROM native_messages WHERE folder = ? AND uid = ?", folder, uid)
+			.toArray()[0];
+		if (!row) throw new Error("邮件不存在");
+		const current = new Set(JSON.parse(row.flags) as string[]);
+		for (const flag of flags) {
+			if (mode === "add") current.add(flag);
+			else current.delete(flag);
+		}
+		this.ctx.storage.sql.exec(
+			"UPDATE native_messages SET flags = ? WHERE folder = ? AND uid = ?",
+			JSON.stringify([...current]),
+			folder,
+			uid,
+		);
+	}
+
+	async deleteNativeMessage(folder: string, uid: number): Promise<void> {
+		if (folder === "Trash") {
+			this.ctx.storage.sql.exec("DELETE FROM native_messages WHERE folder = ? AND uid = ?", folder, uid);
+			return;
+		}
+		this.ctx.storage.sql.exec("UPDATE native_messages SET folder = ? WHERE folder = ? AND uid = ?", "Trash", folder, uid);
 	}
 
 	async sendMail(payload: SendMailPayload): Promise<void> {
