@@ -21,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ImapFolder, MailAccountPublic, MailHeaderItem, MailProvider, WsServerMessage } from "../src/types.ts";
 import { MailBody } from "./components/MailBody.tsx";
 import { api, clearSession, getSavedSession, saveSession } from "./lib/api.ts";
-import { completeAccountLogin, startAccountLogin } from "./lib/oauth.ts";
+import { restoreAccount, signOutAccount, startAccountLogin } from "./lib/oauth.ts";
 import { usePwa } from "./lib/pwa.ts";
 import { isOpfsAvailable, loadFolderHeaders, readRawMessage, removeLocalMessage, saveFolderHeaders, writeRawMessage } from "./opfs/store.ts";
 
@@ -262,7 +262,7 @@ export function App() {
 	};
 
 	useEffect(() => {
-		void completeAccountLogin()
+		void restoreAccount()
 			.then((s) => {
 				if (!s) return;
 				saveSession(s.token, s.username);
@@ -434,6 +434,7 @@ export function App() {
 						type="button"
 						onClick={() => {
 							clearSession();
+							void signOutAccount();
 							setSession(null);
 						}}
 						className="inline-flex items-center gap-1 rounded-lg bg-[#f4f5f7] px-2.5 py-1.5 text-xs text-[#52525b] hover:bg-[#e4e4e7]"
