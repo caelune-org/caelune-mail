@@ -354,10 +354,10 @@ export class MailAccountDO extends DurableObject<Env> {
 
 	async fetchNativeRaw(folder: string, uid: number): Promise<Uint8Array> {
 		const row = this.ctx.storage.sql
-			.exec<{ raw: ArrayBuffer | Uint8Array }>("SELECT raw FROM native_messages WHERE folder = ? AND uid = ?", folder, uid)
+			.exec<{ raw: ArrayBuffer }>("SELECT raw FROM native_messages WHERE folder = ? AND uid = ?", folder, uid)
 			.toArray()[0];
 		if (!row) throw new Error("邮件不存在");
-		return row.raw instanceof Uint8Array ? row.raw : new Uint8Array(row.raw);
+		return new Uint8Array(row.raw);
 	}
 
 	async setNativeFlags(folder: string, uid: number, flags: string[], mode: "add" | "remove"): Promise<void> {
