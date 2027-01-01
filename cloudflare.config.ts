@@ -8,7 +8,6 @@ const worker = defineWorker({
 	domains: ["mail.caelune.org"],
 	exports: {
 		MailAccountDO: exports.durableObject({ storage: "sqlite" }),
-		AuthDirectoryDO: exports.durableObject({ state: "deleted" }),
 	},
 	env: {
 		MAIL_DO: bindings.durableObject({ worker: "caelune-mail", exportName: "MailAccountDO" }),

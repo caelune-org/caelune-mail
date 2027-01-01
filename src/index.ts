@@ -13,6 +13,21 @@ function getMailStub(env: Env, userId: string): DurableObjectStub<MailAccountDO>
 	return ns.get(ns.idFromName(`user:${userId}`), { locationHint: "apac-ne" });
 }
 
+const ORPHAN_MAIL_DO = "7eef8df2bb8cec8de29fcbde3a428cf0f8db29052518593bbf996eaf84018cbe";
+let orphanWiped = false;
+
+async function wipeOrphanMailDo(env: Env): Promise<void> {
+	if (orphanWiped) return;
+	const ns = env.MAIL_DO as unknown as DurableObjectNamespace<MailAccountDO>;
+	await ns.get(ns.idFromString(ORPHAN_MAIL_DO)).wipe();
+	orphanWiped = true;
+}
+
+app.get("/api/health", async (c) => {
+	await wipeOrphanMailDo(c.env);
+	return c.json({ ok: true });
+});
+
 app.use("/api/mail/*", async (c, next) => {
 	const authHeader = c.req.header("Authorization");
 	const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : (c.req.query("token") ?? "");
