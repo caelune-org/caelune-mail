@@ -121,7 +121,7 @@ export class ImapClient {
 	}
 
 	static async connect(host: string, port: number): Promise<ImapClient> {
-		const socket = connect({ hostname: host, port }, { secureTransport: "on" });
+		const socket = connect({ hostname: host, port }, { secureTransport: "on", allowHalfOpen: false });
 		const client = new ImapClient(socket);
 		const greeting = await client.reader.readLine();
 		if (!greeting.startsWith("* OK") && !greeting.startsWith("* PREAUTH")) {

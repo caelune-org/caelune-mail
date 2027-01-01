@@ -1,10 +1,11 @@
 import { Hono } from "hono";
 import { signJwt, verifyJwt } from "./crypto.ts";
+import { AuthDirectoryDO } from "./do/auth-directory.ts";
+import { MailAccountDO } from "./do/mail-account.ts";
 import { ImapAuthError } from "./imap.ts";
 import type { JwtClaims, MailProvider, SendMailPayload } from "./types.ts";
 
-export { AuthDirectoryDO } from "./do/auth-directory.ts";
-export { MailAccountDO } from "./do/mail-account.ts";
+export { AuthDirectoryDO, MailAccountDO };
 
 const app = new Hono<{ Bindings: Env; Variables: { user: JwtClaims } }>();
 
@@ -12,15 +13,19 @@ function getJwtSecret(env: Env): string {
 	return env.JWT_SECRET || "dev-fallback-jwt-secret-change-me";
 }
 
-function getMailStub(env: Env, userId: string) {
-	const id = env.MAIL_DO.idFromName(`user:${userId}`);
-	return env.MAIL_DO.get(id, { locationHint: "apac-ne" });
+function getAuthStub(env: Env): DurableObjectStub<AuthDirectoryDO> {
+	const ns = env.AUTH_DO as unknown as DurableObjectNamespace<AuthDirectoryDO>;
+	return ns.get(ns.idFromName("global"));
+}
+
+function getMailStub(env: Env, userId: string): DurableObjectStub<MailAccountDO> {
+	const ns = env.MAIL_DO as unknown as DurableObjectNamespace<MailAccountDO>;
+	return ns.get(ns.idFromName(`user:${userId}`), { locationHint: "apac-ne" });
 }
 
 app.post("/api/auth/register", async (c) => {
 	const body = await c.req.json<{ username?: string; password?: string }>();
-	const authStub = c.env.AUTH_DO.get(c.env.AUTH_DO.idFromName("global"));
-	const res = await authStub.register(body.username ?? "", body.password ?? "");
+	const res = await getAuthStub(c.env).register(body.username ?? "", body.password ?? "");
 	if (!res.ok) return c.json({ error: res.error }, 400);
 	const token = await signJwt({ sub: res.userId, username: res.username }, getJwtSecret(c.env));
 	return c.json({ token, username: res.username });
@@ -28,8 +33,7 @@ app.post("/api/auth/register", async (c) => {
 
 app.post("/api/auth/login", async (c) => {
 	const body = await c.req.json<{ username?: string; password?: string }>();
-	const authStub = c.env.AUTH_DO.get(c.env.AUTH_DO.idFromName("global"));
-	const res = await authStub.login(body.username ?? "", body.password ?? "");
+	const res = await getAuthStub(c.env).login(body.username ?? "", body.password ?? "");
 	if (!res.ok) return c.json({ error: res.error }, 401);
 	const token = await signJwt({ sub: res.userId, username: res.username }, getJwtSecret(c.env));
 	return c.json({ token, username: res.username });
@@ -37,7 +41,7 @@ app.post("/api/auth/login", async (c) => {
 
 app.use("/api/mail/*", async (c, next) => {
 	const authHeader = c.req.header("Authorization");
-	const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : c.req.query("token") ?? "";
+	const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : (c.req.query("token") ?? "");
 	const claims = await verifyJwt(token, getJwtSecret(c.env));
 	if (!claims) return c.json({ error: "未登录或登录已过期" }, 401);
 	c.set("user", claims);
@@ -45,8 +49,7 @@ app.use("/api/mail/*", async (c, next) => {
 });
 
 app.get("/api/mail/ws", async (c) => {
-	const user = c.get("user");
-	const stub = getMailStub(c.env, user.sub);
+	const stub = getMailStub(c.env, c.get("user").sub);
 	return stub.fetch(c.req.raw);
 });
 

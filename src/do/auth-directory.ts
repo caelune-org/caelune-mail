@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { hashPassword, verifyPassword } from "../crypto.ts";
 
-interface UserRow {
+type UserRow = {
 	id: string;
 	username: string;
 	password_hash: string;

@@ -4,7 +4,7 @@ import { ImapAuthError, ImapClient } from "../imap.ts";
 import { buildRfc5322Message, sendSmtpMail } from "../smtp.ts";
 import type { ImapFolder, MailAccountPublic, MailHeaderItem, MailProvider, SendMailPayload, WsServerMessage } from "../types.ts";
 
-interface AccountRow {
+type AccountRow = {
 	id: string;
 	provider: MailProvider;
 	email: string;

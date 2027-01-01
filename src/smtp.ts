@@ -99,7 +99,7 @@ export async function sendSmtpMail(opts: {
 	const useStartTls = opts.port === 587;
 	let socket = connect(
 		{ hostname: opts.host, port: opts.port },
-		{ secureTransport: useStartTls ? "starttls" : "on" },
+		{ secureTransport: useStartTls ? "starttls" : "on", allowHalfOpen: false },
 	);
 
 	let reader = new SmtpLineReader(socket.readable);
