@@ -38,7 +38,7 @@ export async function verifyAccountJwt(token: string): Promise<JwtClaims | null>
 	if (claims.iss !== ISSUER || claims.aud !== AUD || !claims.sub) return null;
 	if ((claims.exp ?? 0) < Math.floor(Date.now() / 1000)) return null;
 	const keys = await jwks();
-	const jwk = keys.find((k) => k.kid === header.kid) ?? keys[0];
+	const jwk = keys.find((k) => "kid" in k && k.kid === header.kid) ?? keys[0];
 	if (!jwk) return null;
 	const key = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
 	const ok = await crypto.subtle.verify(
