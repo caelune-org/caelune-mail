@@ -1,48 +1,22 @@
 import { Hono } from "hono";
-import { signJwt, verifyJwt } from "./crypto.ts";
-import { AuthDirectoryDO } from "./do/auth-directory.ts";
+import { verifyAccountJwt } from "./account-jwt.ts";
 import { MailAccountDO } from "./do/mail-account.ts";
 import { ImapAuthError } from "./imap.ts";
 import type { JwtClaims, MailProvider, SendMailPayload } from "./types.ts";
 
-export { AuthDirectoryDO, MailAccountDO };
+export { MailAccountDO };
 
 const app = new Hono<{ Bindings: Env; Variables: { user: JwtClaims } }>();
-
-function getJwtSecret(env: Env): string {
-	return env.JWT_SECRET || "dev-fallback-jwt-secret-change-me";
-}
-
-function getAuthStub(env: Env): DurableObjectStub<AuthDirectoryDO> {
-	const ns = env.AUTH_DO as unknown as DurableObjectNamespace<AuthDirectoryDO>;
-	return ns.get(ns.idFromName("global"));
-}
 
 function getMailStub(env: Env, userId: string): DurableObjectStub<MailAccountDO> {
 	const ns = env.MAIL_DO as unknown as DurableObjectNamespace<MailAccountDO>;
 	return ns.get(ns.idFromName(`user:${userId}`), { locationHint: "apac-ne" });
 }
 
-app.post("/api/auth/register", async (c) => {
-	const body = await c.req.json<{ username?: string; password?: string }>();
-	const res = await getAuthStub(c.env).register(body.username ?? "", body.password ?? "");
-	if (!res.ok) return c.json({ error: res.error }, 400);
-	const token = await signJwt({ sub: res.userId, username: res.username }, getJwtSecret(c.env));
-	return c.json({ token, username: res.username });
-});
-
-app.post("/api/auth/login", async (c) => {
-	const body = await c.req.json<{ username?: string; password?: string }>();
-	const res = await getAuthStub(c.env).login(body.username ?? "", body.password ?? "");
-	if (!res.ok) return c.json({ error: res.error }, 401);
-	const token = await signJwt({ sub: res.userId, username: res.username }, getJwtSecret(c.env));
-	return c.json({ token, username: res.username });
-});
-
 app.use("/api/mail/*", async (c, next) => {
 	const authHeader = c.req.header("Authorization");
 	const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : (c.req.query("token") ?? "");
-	const claims = await verifyJwt(token, getJwtSecret(c.env));
+	const claims = await verifyAccountJwt(token);
 	if (!claims) return c.json({ error: "未登录或登录已过期" }, 401);
 	c.set("user", claims);
 	await next();

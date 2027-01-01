@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ImapFolder, MailAccountPublic, MailHeaderItem, MailProvider, WsServerMessage } from "../src/types.ts";
 import { MailBody } from "./components/MailBody.tsx";
 import { api, clearSession, getSavedSession, saveSession } from "./lib/api.ts";
+import { completeAccountLogin, startAccountLogin } from "./lib/oauth.ts";
 import { usePwa } from "./lib/pwa.ts";
 import { isOpfsAvailable, loadFolderHeaders, readRawMessage, removeLocalMessage, saveFolderHeaders, writeRawMessage } from "./opfs/store.ts";
 
@@ -46,9 +47,6 @@ function formatDate(raw: string): string {
 
 export function App() {
 	const [session, setSession] = useState(getSavedSession);
-	const [authMode, setAuthMode] = useState<"login" | "register">("login");
-	const [authUser, setAuthUser] = useState("");
-	const [authPass, setAuthPass] = useState("");
 	const [authBusy, setAuthBusy] = useState(false);
 
 	const { canInstall, installApp, offline, updateReady, applyUpdate } = usePwa();
@@ -263,19 +261,15 @@ export function App() {
 		notify("已删除邮件");
 	};
 
-	const handleAuthSubmit = async (e: React.FormEvent) => {
-		e.preventDefault();
-		setAuthBusy(true);
-		try {
-			const res = authMode === "login" ? await api.login(authUser, authPass) : await api.register(authUser, authPass);
-			saveSession(res.token, res.username);
-			setSession(res);
-		} catch (err) {
-			notify(err instanceof Error ? err.message : "认证失败");
-		} finally {
-			setAuthBusy(false);
-		}
-	};
+	useEffect(() => {
+		void completeAccountLogin()
+			.then((s) => {
+				if (!s) return;
+				saveSession(s.token, s.username);
+				setSession(s);
+			})
+			.catch((err) => notify(err instanceof Error ? err.message : "登录失败"));
+	}, [notify]);
 
 	const handleProviderChange = (next: MailProvider) => {
 		setProvider(next);
@@ -366,48 +360,17 @@ export function App() {
 						</div>
 					</div>
 
-					<div className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-[#f4f5f7] p-1">
-						<button
-							type="button"
-							onClick={() => setAuthMode("login")}
-							className={`rounded-lg py-1.5 text-xs font-medium transition ${authMode === "login" ? "bg-white text-[#18181b]" : "text-[#71717a]"}`}
-						>
-							登录
-						</button>
-						<button
-							type="button"
-							onClick={() => setAuthMode("register")}
-							className={`rounded-lg py-1.5 text-xs font-medium transition ${authMode === "register" ? "bg-white text-[#18181b]" : "text-[#71717a]"}`}
-						>
-							注册
-						</button>
-					</div>
-
-					<form onSubmit={handleAuthSubmit} className="flex flex-col gap-3">
-						<input
-							type="text"
-							required
-							value={authUser}
-							onChange={(e) => setAuthUser(e.target.value)}
-							placeholder="主账号用户名"
-							className="rounded-xl bg-[#f4f5f7] px-3.5 py-2.5 text-sm outline-none focus:bg-[#eceef2]"
-						/>
-						<input
-							type="password"
-							required
-							value={authPass}
-							onChange={(e) => setAuthPass(e.target.value)}
-							placeholder="登录密码"
-							className="rounded-xl bg-[#f4f5f7] px-3.5 py-2.5 text-sm outline-none focus:bg-[#eceef2]"
-						/>
-						<button
-							type="submit"
-							disabled={authBusy}
-							className="mt-1 rounded-xl bg-[#18181b] py-2.5 text-sm font-medium text-white transition hover:bg-[#27272a] disabled:opacity-50"
-						>
-							{authBusy ? "处理中" : authMode === "login" ? "进入邮箱" : "创建账号"}
-						</button>
-					</form>
+					<button
+						type="button"
+						disabled={authBusy}
+						onClick={() => {
+							setAuthBusy(true);
+							void startAccountLogin();
+						}}
+						className="mt-1 w-full rounded-xl bg-[#18181b] py-2.5 text-sm font-medium text-white transition hover:bg-[#27272a] disabled:opacity-50"
+					>
+						{authBusy ? "跳转中" : "使用 Caelune 账号登录"}
+					</button>
 				</div>
 				{toast && (
 					<div className="fixed bottom-5 right-5 rounded-xl bg-[#18181b] px-4 py-2.5 text-xs text-white">{toast}</div>

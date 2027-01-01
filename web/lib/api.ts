@@ -35,16 +35,6 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-	register: (username: string, password: string) =>
-		apiJson<{ token: string; username: string }>("/api/auth/register", {
-			method: "POST",
-			body: JSON.stringify({ username, password }),
-		}),
-	login: (username: string, password: string) =>
-		apiJson<{ token: string; username: string }>("/api/auth/login", {
-			method: "POST",
-			body: JSON.stringify({ username, password }),
-		}),
 	listAccounts: () => apiJson<{ accounts: MailAccountPublic[] }>("/api/mail/accounts"),
 	addAccount: (payload: {
 		provider: MailProvider;

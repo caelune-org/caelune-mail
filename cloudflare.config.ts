@@ -7,14 +7,12 @@ const worker = defineWorker({
 	entrypoint,
 	domains: ["mail.caelune.org"],
 	exports: {
-		AuthDirectoryDO: exports.durableObject({ storage: "sqlite" }),
 		MailAccountDO: exports.durableObject({ storage: "sqlite" }),
+		AuthDirectoryDO: exports.durableObject({ state: "deleted" }),
 	},
 	env: {
-		AUTH_DO: bindings.durableObject({ worker: "caelune-mail", exportName: "AuthDirectoryDO" }),
 		MAIL_DO: bindings.durableObject({ worker: "caelune-mail", exportName: "MailAccountDO" }),
 		ASSETS: bindings.assets(),
-		JWT_SECRET: bindings.secret(),
 		ENCRYPTION_KEY: bindings.secret(),
 	},
 });
