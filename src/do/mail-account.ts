@@ -53,12 +53,6 @@ export class MailAccountDO extends DurableObject<Env> {
 		});
 	}
 
-	async wipe(): Promise<void> {
-		this.pool.clear();
-		this.authBlocked.clear();
-		await this.ctx.storage.deleteAll();
-	}
-
 	private getSecretKey(): string {
 		return this.env.ENCRYPTION_KEY || "dev-fallback-encryption-key-change-me";
 	}
