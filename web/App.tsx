@@ -1,9 +1,12 @@
 import {
+	ArrowLeft,
+	Download,
 	Folder,
 	Inbox,
 	KeyRound,
 	LogOut,
 	Mail,
+	Menu,
 	PenSquare,
 	Plus,
 	RefreshCw,
@@ -18,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ImapFolder, MailAccountPublic, MailHeaderItem, MailProvider, WsServerMessage } from "../src/types.ts";
 import { MailBody } from "./components/MailBody.tsx";
 import { api, clearSession, getSavedSession, saveSession } from "./lib/api.ts";
+import { usePwa } from "./lib/pwa.ts";
 import { isOpfsAvailable, loadFolderHeaders, readRawMessage, removeLocalMessage, saveFolderHeaders, writeRawMessage } from "./opfs/store.ts";
 
 const FOLDER_LABEL: Record<ImapFolder["role"], string> = {
@@ -47,9 +51,11 @@ export function App() {
 	const [authPass, setAuthPass] = useState("");
 	const [authBusy, setAuthBusy] = useState(false);
 
+	const { canInstall, installApp, offline, updateReady, applyUpdate } = usePwa();
 	const [opfsOk, setOpfsOk] = useState(true);
 	const [wsReady, setWsReady] = useState(false);
 	const [toast, setToast] = useState<string | null>(null);
+	const [mobileView, setMobileView] = useState<"sidebar" | "list" | "detail">("list");
 
 	const [accounts, setAccounts] = useState<MailAccountPublic[]>([]);
 	const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
@@ -139,6 +145,7 @@ export function App() {
 			try {
 				const local = await loadFolderHeaders(session.username, accountId, folder);
 				if (!beforeUid && local.length > 0) setMessages(local);
+				if (offline) return;
 
 				const res = await api.syncHeaders(accountId, folder, 50, beforeUid);
 				const merged = beforeUid ? [...local, ...res.items] : [...res.items, ...local];
@@ -151,11 +158,11 @@ export function App() {
 				setSyncing(false);
 			}
 		},
-		[notify, session],
+		[notify, offline, session],
 	);
 
 	useEffect(() => {
-		if (!session) return;
+		if (!session || offline) return;
 		refreshAccounts().catch((err) => notify(err instanceof Error ? err.message : "加载账户失败"));
 
 		const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -186,12 +193,16 @@ export function App() {
 			clearInterval(timer);
 			ws.close();
 		};
-	}, [notify, refreshAccounts, selectedAccountId, selectedFolder, session, syncFolder]);
+	}, [notify, offline, refreshAccounts, selectedAccountId, selectedFolder, session, syncFolder]);
 
 	useEffect(() => {
 		if (!session || !selectedAccountId) return;
 		setSelectedUid(null);
 		setRawBytes(null);
+		if (offline) {
+			void syncFolder(selectedAccountId, selectedFolder);
+			return;
+		}
 		api
 			.listFolders(selectedAccountId)
 			.then((res) => {
@@ -201,21 +212,23 @@ export function App() {
 				return syncFolder(selectedAccountId, inbox);
 			})
 			.catch((err) => notify(err instanceof Error ? err.message : "加载文件夹失败"));
-	}, [notify, selectedAccountId, session, syncFolder]);
+	}, [notify, offline, selectedAccountId, selectedFolder, session, syncFolder]);
 
 	const openMessage = async (item: MailHeaderItem) => {
 		if (!session || !selectedAccountId) return;
 		setSelectedUid(item.uid);
 		setShowCompose(false);
+		setMobileView("detail");
 		setLoadingBody(true);
 		try {
 			let bytes = await readRawMessage(session.username, selectedAccountId, selectedFolder, item.uid);
 			if (!bytes) {
+				if (offline) throw new Error("离线模式下仅可阅读本地已缓存邮件");
 				bytes = await api.fetchRaw(selectedAccountId, selectedFolder, item.uid);
 				await writeRawMessage(session.username, selectedAccountId, selectedFolder, item.uid, bytes);
 			}
 			setRawBytes(bytes);
-			if (!item.seen) {
+			if (!item.seen && !offline) {
 				await api.setFlags(selectedAccountId, selectedFolder, item.uid, ["\\Seen"], "add");
 				const updated = messages.map((m) => (m.uid === item.uid ? { ...m, seen: true } : m));
 				setMessages(updated);
@@ -245,6 +258,7 @@ export function App() {
 		if (selectedUid === item.uid) {
 			setSelectedUid(null);
 			setRawBytes(null);
+			setMobileView("list");
 		}
 		notify("已删除邮件");
 	};
@@ -324,6 +338,7 @@ export function App() {
 				inReplyTo: replyToId,
 			});
 			setShowCompose(false);
+			setMobileView("list");
 			setToInput("");
 			setCcInput("");
 			setSubjectInput("");
@@ -406,21 +421,52 @@ export function App() {
 	return (
 		<div className="flex h-full flex-col bg-[#f4f5f7]">
 			{/* Top Bar */}
-			<header className="flex h-12 shrink-0 items-center justify-between bg-white px-4">
-				<div className="flex items-center gap-3">
+			<header className="flex h-12 shrink-0 items-center justify-between bg-white px-3 md:px-4">
+				<div className="flex items-center gap-2 md:gap-3">
+					<button
+						type="button"
+						onClick={() => setMobileView((v) => (v === "sidebar" ? "list" : "sidebar"))}
+						className="rounded-lg p-1.5 text-[#52525b] hover:bg-[#f4f5f7] md:hidden"
+						title="切换菜单"
+					>
+						<Menu className="h-4 w-4" />
+					</button>
 					<div className="flex items-center gap-2 font-semibold text-[#18181b]">
 						<Mail className="h-4 w-4" />
 						<span className="text-sm">Caelune Mail</span>
 					</div>
-					<span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${wsReady ? "bg-[#dcfce7] text-[#166534]" : "bg-[#f4f5f7] text-[#71717a]"}`}>
-						{wsReady ? "实时在线" : "连接中"}
+					<span
+						className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+							offline ? "bg-[#fee2e2] text-[#991b1b]" : wsReady ? "bg-[#dcfce7] text-[#166534]" : "bg-[#f4f5f7] text-[#71717a]"
+						}`}
+					>
+						{offline ? "离线模式" : wsReady ? "实时在线" : "连接中"}
 					</span>
-					<span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${opfsOk ? "bg-[#dbeafe] text-[#1e40af]" : "bg-[#fef3c7] text-[#92400e]"}`}>
+					<span className={`hidden rounded-full px-2 py-0.5 text-[11px] font-medium sm:inline-block ${opfsOk ? "bg-[#dbeafe] text-[#1e40af]" : "bg-[#fef3c7] text-[#92400e]"}`}>
 						{opfsOk ? "OPFS 本地存储" : "内存模式"}
 					</span>
 				</div>
 				<div className="flex items-center gap-2">
-					<span className="text-xs text-[#71717a]">{session.username}</span>
+					{updateReady && (
+						<button
+							type="button"
+							onClick={applyUpdate}
+							className="rounded-lg bg-[#dbeafe] px-2.5 py-1.5 text-xs font-medium text-[#1e40af] hover:bg-[#bfdbfe]"
+						>
+							更新版本
+						</button>
+					)}
+					{canInstall && (
+						<button
+							type="button"
+							onClick={() => void installApp()}
+							className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#27272a]"
+						>
+							<Download className="h-3.5 w-3.5" />
+							<span className="hidden sm:inline">安装应用</span>
+						</button>
+					)}
+					<span className="hidden text-xs text-[#71717a] sm:inline">{session.username}</span>
 					<button
 						type="button"
 						onClick={() => {
@@ -430,18 +476,18 @@ export function App() {
 						className="inline-flex items-center gap-1 rounded-lg bg-[#f4f5f7] px-2.5 py-1.5 text-xs text-[#52525b] hover:bg-[#e4e4e7]"
 					>
 						<LogOut className="h-3.5 w-3.5" />
-						<span>退出</span>
+						<span className="hidden sm:inline">退出</span>
 					</button>
 				</div>
 			</header>
 
-			{/* Main 3-Pane Layout */}
-			<div className="grid min-h-0 flex-1 grid-cols-[220px_320px_1fr] gap-2 p-2">
+			{/* Main 3-Pane Responsive Layout */}
+			<div className="grid min-h-0 flex-1 grid-cols-1 gap-2 p-2 md:grid-cols-[220px_320px_1fr]">
 				{/* Left Sidebar */}
-				<aside className="flex min-h-0 flex-col gap-3 rounded-2xl bg-white p-3">
+				<aside className={`${mobileView === "sidebar" ? "flex" : "hidden"} min-h-0 flex-col gap-3 rounded-2xl bg-white p-3 md:flex`}>
 					<button
 						type="button"
-						disabled={!selectedAccount}
+						disabled={!selectedAccount || offline}
 						onClick={() => {
 							setShowCompose(true);
 							setReplyToId(undefined);
@@ -449,6 +495,7 @@ export function App() {
 							setCcInput("");
 							setSubjectInput("");
 							setBodyInput("");
+							setMobileView("detail");
 						}}
 						className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#18181b] py-2.5 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-40"
 					>
@@ -472,7 +519,10 @@ export function App() {
 							{accounts.map((acc) => (
 								<div
 									key={acc.id}
-									onClick={() => setSelectedAccountId(acc.id)}
+									onClick={() => {
+										setSelectedAccountId(acc.id);
+										setMobileView("list");
+									}}
 									className={`group flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-xs transition ${selectedAccountId === acc.id ? "bg-[#f4f5f7] font-medium text-[#18181b]" : "text-[#52525b] hover:bg-[#fafafa]"}`}
 								>
 									<span className="truncate">{acc.email}</span>
@@ -503,6 +553,7 @@ export function App() {
 										type="button"
 										onClick={() => {
 											setSelectedFolder(f.name);
+											setMobileView("list");
 											if (selectedAccountId) void syncFolder(selectedAccountId, f.name);
 										}}
 										className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${active ? "bg-[#18181b] font-medium text-white" : "text-[#52525b] hover:bg-[#f4f5f7]"}`}
@@ -517,7 +568,7 @@ export function App() {
 				</aside>
 
 				{/* Middle Mail List */}
-				<section className="flex min-h-0 flex-col rounded-2xl bg-white">
+				<section className={`${mobileView === "list" ? "flex" : "hidden"} min-h-0 flex-col rounded-2xl bg-white md:flex`}>
 					<div className="flex items-center gap-2 p-3">
 						<div className="flex flex-1 items-center gap-2 rounded-xl bg-[#f4f5f7] px-3 py-1.5">
 							<Search className="h-3.5 w-3.5 text-[#71717a]" />
@@ -531,7 +582,7 @@ export function App() {
 						</div>
 						<button
 							type="button"
-							disabled={!selectedAccountId || syncing}
+							disabled={!selectedAccountId || syncing || offline}
 							onClick={() => selectedAccountId && void syncFolder(selectedAccountId, selectedFolder)}
 							className="rounded-xl bg-[#f4f5f7] p-2 text-[#52525b] transition hover:bg-[#e4e4e7] disabled:opacity-40"
 						>
@@ -567,7 +618,7 @@ export function App() {
 										</div>
 									);
 								})}
-								{oldestUid && oldestUid > 1 && (
+								{oldestUid && oldestUid > 1 && !offline && (
 									<button
 										type="button"
 										disabled={syncing}
@@ -583,12 +634,31 @@ export function App() {
 				</section>
 
 				{/* Right Reading / Compose Pane */}
-				<main className="flex min-h-0 flex-col rounded-2xl bg-white p-5">
+				<main className={`${mobileView === "detail" ? "flex" : "hidden"} min-h-0 flex-col rounded-2xl bg-white p-4 md:flex md:p-5`}>
 					{showCompose ? (
 						<form onSubmit={handleSendMail} className="flex h-full flex-col gap-3">
 							<div className="flex items-center justify-between">
-								<h2 className="text-sm font-semibold text-[#18181b]">撰写邮件</h2>
-								<button type="button" onClick={() => setShowCompose(false)} className="rounded-lg p-1 text-[#71717a] hover:bg-[#f4f5f7]">
+								<div className="flex items-center gap-2">
+									<button
+										type="button"
+										onClick={() => {
+											setShowCompose(false);
+											setMobileView("list");
+										}}
+										className="rounded-lg p-1 text-[#71717a] hover:bg-[#f4f5f7] md:hidden"
+									>
+										<ArrowLeft className="h-4 w-4" />
+									</button>
+									<h2 className="text-sm font-semibold text-[#18181b]">撰写邮件</h2>
+								</div>
+								<button
+									type="button"
+									onClick={() => {
+										setShowCompose(false);
+										setMobileView("list");
+									}}
+									className="hidden rounded-lg p-1 text-[#71717a] hover:bg-[#f4f5f7] md:block"
+								>
 									<X className="h-4 w-4" />
 								</button>
 							</div>
@@ -625,7 +695,7 @@ export function App() {
 							<div className="flex justify-end">
 								<button
 									type="submit"
-									disabled={sending}
+									disabled={sending || offline}
 									className="inline-flex items-center gap-2 rounded-xl bg-[#18181b] px-5 py-2 text-xs font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
 								>
 									<Send className="h-3.5 w-3.5" />
@@ -636,17 +706,27 @@ export function App() {
 					) : selectedMessage ? (
 						<div className="flex min-h-0 flex-1 flex-col gap-4">
 							<div className="flex items-start justify-between gap-4">
-								<div>
-									<h2 className="text-base font-semibold text-[#18181b]">{selectedMessage.subject}</h2>
-									<div className="mt-1 text-xs text-[#71717a]">
-										<span>{selectedMessage.from}</span>
-										<span className="mx-2">·</span>
-										<span>{selectedMessage.date}</span>
+								<div className="flex items-start gap-2">
+									<button
+										type="button"
+										onClick={() => setMobileView("list")}
+										className="mt-0.5 rounded-lg p-1 text-[#71717a] hover:bg-[#f4f5f7] md:hidden"
+									>
+										<ArrowLeft className="h-4 w-4" />
+									</button>
+									<div>
+										<h2 className="text-base font-semibold text-[#18181b]">{selectedMessage.subject}</h2>
+										<div className="mt-1 text-xs text-[#71717a]">
+											<span>{selectedMessage.from}</span>
+											<span className="mx-2">·</span>
+											<span>{selectedMessage.date}</span>
+										</div>
 									</div>
 								</div>
 								<div className="flex items-center gap-1.5">
 									<button
 										type="button"
+										disabled={offline}
 										onClick={() => {
 											setShowCompose(true);
 											setToInput(selectedMessage.from);
@@ -654,23 +734,25 @@ export function App() {
 											setReplyToId(selectedMessage.messageId || undefined);
 											setBodyInput("");
 										}}
-										className="rounded-xl bg-[#f4f5f7] p-2 text-[#52525b] hover:bg-[#e4e4e7]"
+										className="rounded-xl bg-[#f4f5f7] p-2 text-[#52525b] hover:bg-[#e4e4e7] disabled:opacity-40"
 										title="回复"
 									>
 										<Reply className="h-4 w-4" />
 									</button>
 									<button
 										type="button"
+										disabled={offline}
 										onClick={() => void toggleFlagged(selectedMessage)}
-										className="rounded-xl bg-[#f4f5f7] p-2 text-[#52525b] hover:bg-[#e4e4e7]"
+										className="rounded-xl bg-[#f4f5f7] p-2 text-[#52525b] hover:bg-[#e4e4e7] disabled:opacity-40"
 										title="星标"
 									>
 										<Star className={`h-4 w-4 ${selectedMessage.flagged ? "fill-[#f59e0b] text-[#f59e0b]" : ""}`} />
 									</button>
 									<button
 										type="button"
+										disabled={offline}
 										onClick={() => void handleDelete(selectedMessage)}
-										className="rounded-xl bg-[#f4f5f7] p-2 text-[#dc2626] hover:bg-[#fee2e2]"
+										className="rounded-xl bg-[#f4f5f7] p-2 text-[#dc2626] hover:bg-[#fee2e2] disabled:opacity-40"
 										title="删除"
 									>
 										<Trash2 className="h-4 w-4" />
