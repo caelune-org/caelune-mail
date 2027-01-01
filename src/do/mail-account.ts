@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { decryptText, encryptText } from "../crypto.ts";
 import { ImapAuthError, ImapClient } from "../imap.ts";
+import { NATIVE_ID, toStoredBlob } from "../native.ts";
 import { parseRfc822Headers } from "../rfc822.ts";
 import { buildRfc5322Message, sendSmtpMail } from "../smtp.ts";
 import type { ImapFolder, MailAccountPublic, MailHeaderItem, MailProvider, SendMailPayload, WsServerMessage } from "../types.ts";
@@ -95,6 +96,9 @@ export class MailAccountDO extends DurableObject<Env> {
 			`);
 			ctx.storage.sql.exec(
 				`CREATE INDEX IF NOT EXISTS idx_native_folder_uid ON native_messages(folder, uid DESC)`,
+			);
+			ctx.storage.sql.exec(
+				`CREATE INDEX IF NOT EXISTS idx_native_message_id ON native_messages(message_id)`,
 			);
 		});
 	}
@@ -298,25 +302,33 @@ export class MailAccountDO extends DurableObject<Env> {
 
 	async ingestNative(raw: Uint8Array, envelopeTo: string): Promise<number> {
 		const headers = parseRfc822Headers(raw);
-		const flags = JSON.stringify([]);
+		if (headers.messageId) {
+			const existing = this.ctx.storage.sql
+				.exec<{ uid: number }>(
+					"SELECT uid FROM native_messages WHERE message_id = ? LIMIT 1",
+					headers.messageId,
+				)
+				.toArray()[0];
+			if (existing) return existing.uid;
+		}
 		this.ctx.storage.sql.exec(
 			`INSERT INTO native_messages (
 				folder, flags, size, date, subject, from_addr, to_addr, message_id, raw, created_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			"INBOX",
-			flags,
+			JSON.stringify([]),
 			raw.byteLength,
 			headers.date || new Date().toUTCString(),
 			headers.subject,
 			headers.from,
 			headers.to || envelopeTo,
 			headers.messageId,
-			raw,
+			toStoredBlob(raw),
 			Date.now(),
 		);
 		const inserted = this.ctx.storage.sql.exec<{ uid: number }>("SELECT last_insert_rowid() AS uid").toArray();
 		const uid = inserted[0]?.uid ?? 0;
-		this.broadcast({ type: "new_mail", accountId: "caelune", folder: "INBOX", exists: uid });
+		this.broadcast({ type: "new_mail", accountId: NATIVE_ID, folder: "INBOX", exists: uid });
 		return uid;
 	}
 

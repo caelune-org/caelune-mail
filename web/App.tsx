@@ -1,5 +1,6 @@
 import {
 	ArrowLeft,
+	Copy,
 	Download,
 	Folder,
 	Inbox,
@@ -43,6 +44,10 @@ function formatDate(raw: string): string {
 		return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 	}
 	return d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+}
+
+function displaySubject(subject: string): string {
+	return subject.trim() ? subject : "(无主题)";
 }
 
 export function App() {
@@ -93,12 +98,28 @@ export function App() {
 	const [replyToId, setReplyToId] = useState<string | undefined>(undefined);
 	const [sending, setSending] = useState(false);
 
-	const wsRef = useRef<WebSocket | null>(null);
+	const wsRef = useRef<WebSocket[]>([]);
+	const selectedAccountIdRef = useRef(selectedAccountId);
+	const selectedFolderRef = useRef(selectedFolder);
+	selectedAccountIdRef.current = selectedAccountId;
+	selectedFolderRef.current = selectedFolder;
 
 	const notify = useCallback((msg: string) => {
 		setToast(msg);
 		setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3500);
 	}, []);
+
+	const copyAddress = useCallback(
+		async (email: string) => {
+			try {
+				await navigator.clipboard.writeText(email);
+				notify("已复制地址");
+			} catch {
+				notify("复制失败");
+			}
+		},
+		[notify],
+	);
 
 	useEffect(() => {
 		isOpfsAvailable().then(setOpfsOk);
@@ -108,6 +129,7 @@ export function App() {
 		() => accounts.find((a) => a.id === selectedAccountId) ?? null,
 		[accounts, selectedAccountId],
 	);
+	const isNative = selectedAccount?.provider === "caelune";
 
 	const selectedMessage = useMemo(
 		() => messages.find((m) => m.uid === selectedUid) ?? null,
@@ -162,43 +184,62 @@ export function App() {
 	useEffect(() => {
 		if (!session || offline) return;
 		refreshAccounts().catch((err) => notify(err instanceof Error ? err.message : "加载账户失败"));
+	}, [notify, offline, refreshAccounts, session]);
 
+	useEffect(() => {
+		if (!session || offline) return;
 		const proto = location.protocol === "https:" ? "wss:" : "ws:";
-		const ws = new WebSocket(`${proto}//${location.host}/api/mail/ws?token=${encodeURIComponent(session.token)}`);
-		wsRef.current = ws;
-		ws.onopen = () => setWsReady(true);
-		ws.onclose = () => setWsReady(false);
-		ws.onmessage = (ev) => {
-			try {
-				const msg = JSON.parse(String(ev.data)) as WsServerMessage;
-				if (msg.type === "new_mail") {
-					notify("收到新邮件");
-					if (msg.accountId === selectedAccountId && msg.folder === selectedFolder) {
-						void syncFolder(msg.accountId, msg.folder);
+		const token = encodeURIComponent(session.token);
+		let openCount = 0;
+		const sockets = ["/api/mail/ws", "/api/mail/ws/native"].map((path) => {
+			const ws = new WebSocket(`${proto}//${location.host}${path}?token=${token}`);
+			ws.onopen = () => {
+				openCount += 1;
+				setWsReady(true);
+			};
+			ws.onclose = () => {
+				openCount -= 1;
+				if (openCount <= 0) setWsReady(false);
+			};
+			ws.onmessage = (ev) => {
+				try {
+					const msg = JSON.parse(String(ev.data)) as WsServerMessage;
+					if (msg.type === "new_mail") {
+						notify("收到新邮件");
+						if (msg.accountId === selectedAccountIdRef.current && msg.folder === selectedFolderRef.current) {
+							void syncFolder(msg.accountId, msg.folder);
+						}
+					} else if (msg.type === "auth_error") {
+						setReauthAccountId(msg.accountId);
+						notify(msg.message);
 					}
-				} else if (msg.type === "auth_error") {
-					setReauthAccountId(msg.accountId);
-					notify(msg.message);
+				} catch {
+					// ignore
 				}
-			} catch {
-				// ignore
-			}
-		};
+			};
+			return ws;
+		});
+		wsRef.current = sockets;
 		const timer = setInterval(() => {
-			if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+			for (const ws of sockets) {
+				if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+			}
 		}, 45_000);
 		return () => {
 			clearInterval(timer);
-			ws.close();
+			for (const ws of sockets) ws.close();
+			wsRef.current = [];
 		};
-	}, [notify, offline, refreshAccounts, selectedAccountId, selectedFolder, session, syncFolder]);
+	}, [notify, offline, session, syncFolder]);
 
 	useEffect(() => {
 		if (!session || !selectedAccountId) return;
 		setSelectedUid(null);
 		setRawBytes(null);
+		setShowCompose(false);
 		if (offline) {
-			void syncFolder(selectedAccountId, selectedFolder);
+			void syncFolder(selectedAccountId, "INBOX");
+			setSelectedFolder("INBOX");
 			return;
 		}
 		api
@@ -210,7 +251,7 @@ export function App() {
 				return syncFolder(selectedAccountId, inbox);
 			})
 			.catch((err) => notify(err instanceof Error ? err.message : "加载文件夹失败"));
-	}, [notify, offline, selectedAccountId, selectedFolder, session, syncFolder]);
+	}, [notify, offline, selectedAccountId, session, syncFolder]);
 
 	const openMessage = async (item: MailHeaderItem) => {
 		if (!session || !selectedAccountId) return;
@@ -356,7 +397,7 @@ export function App() {
 						</div>
 						<div>
 							<h1 className="text-base font-semibold text-[#18181b]">Caelune Mail</h1>
-							<p className="text-xs text-[#71717a]">专用密码云同步与本地 OPFS 邮件端</p>
+							<p className="text-xs text-[#71717a]">username@caelune.org 收信 也可绑定 iCloud</p>
 						</div>
 					</div>
 
@@ -449,23 +490,34 @@ export function App() {
 			<div className="grid min-h-0 flex-1 grid-cols-1 gap-2 p-2 md:grid-cols-[220px_320px_1fr]">
 				{/* Left Sidebar */}
 				<aside className={`${mobileView === "sidebar" ? "flex" : "hidden"} min-h-0 flex-col gap-3 rounded-2xl bg-white p-3 md:flex`}>
-					<button
-						type="button"
-						disabled={!selectedAccount || selectedAccount.provider === "caelune" || offline}
-						onClick={() => {
-							setShowCompose(true);
-							setReplyToId(undefined);
-							setToInput("");
-							setCcInput("");
-							setSubjectInput("");
-							setBodyInput("");
-							setMobileView("detail");
-						}}
-						className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#18181b] py-2.5 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-40"
-					>
-						<PenSquare className="h-3.5 w-3.5" />
-						<span>写邮件</span>
-					</button>
+					{isNative ? (
+						<button
+							type="button"
+							onClick={() => selectedAccount && void copyAddress(selectedAccount.email)}
+							className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#18181b] py-2.5 text-xs font-medium text-white transition hover:bg-[#27272a]"
+						>
+							<Copy className="h-3.5 w-3.5" />
+							<span>复制地址</span>
+						</button>
+					) : (
+						<button
+							type="button"
+							disabled={!selectedAccount || offline}
+							onClick={() => {
+								setShowCompose(true);
+								setReplyToId(undefined);
+								setToInput("");
+								setCcInput("");
+								setSubjectInput("");
+								setBodyInput("");
+								setMobileView("detail");
+							}}
+							className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#18181b] py-2.5 text-xs font-medium text-white transition hover:bg-[#27272a] disabled:opacity-40"
+						>
+							<PenSquare className="h-3.5 w-3.5" />
+							<span>写邮件</span>
+						</button>
+					)}
 
 					<div>
 						<div className="mb-1.5 flex items-center justify-between px-1.5">
@@ -489,7 +541,12 @@ export function App() {
 									}}
 									className={`group flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-xs transition ${selectedAccountId === acc.id ? "bg-[#f4f5f7] font-medium text-[#18181b]" : "text-[#52525b] hover:bg-[#fafafa]"}`}
 								>
-									<span className="truncate">{acc.email}</span>
+									<span className="min-w-0 flex-1 truncate">
+										{acc.email}
+										{acc.provider === "caelune" ? (
+											<span className="ml-1.5 text-[10px] font-normal text-[#a1a1aa]">仅收信</span>
+										) : null}
+									</span>
 									{acc.provider === "caelune" ? null : (
 										<button
 											type="button"
@@ -519,6 +576,8 @@ export function App() {
 										type="button"
 										onClick={() => {
 											setSelectedFolder(f.name);
+											setSelectedUid(null);
+											setRawBytes(null);
 											setMobileView("list");
 											if (selectedAccountId) void syncFolder(selectedAccountId, f.name);
 										}}
@@ -558,7 +617,23 @@ export function App() {
 
 					<div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
 						{filteredMessages.length === 0 ? (
-							<div className="py-16 text-center text-xs text-[#a1a1aa]">暂无邮件</div>
+							<div className="flex flex-col items-center gap-2 px-4 py-16 text-center">
+								<p className="text-xs text-[#a1a1aa]">{searchQuery.trim() ? "没有匹配的邮件" : "暂无邮件"}</p>
+								{isNative && selectedAccount && !searchQuery.trim() ? (
+									<>
+										<p className="text-xs text-[#52525b]">{selectedAccount.email}</p>
+										<button
+											type="button"
+											onClick={() => void copyAddress(selectedAccount.email)}
+											className="inline-flex items-center gap-1 rounded-lg bg-[#f4f5f7] px-2.5 py-1.5 text-[11px] text-[#52525b] hover:bg-[#e4e4e7]"
+										>
+											<Copy className="h-3 w-3" />
+											复制地址
+										</button>
+										<p className="text-[11px] text-[#a1a1aa]">别人发到这个地址即可在此阅读</p>
+									</>
+								) : null}
+							</div>
 						) : (
 							<div className="flex flex-col gap-1">
 								{filteredMessages.map((item) => {
@@ -577,7 +652,7 @@ export function App() {
 											</div>
 											<div className="flex items-center justify-between gap-2">
 												<span className={`truncate text-xs ${item.seen ? "text-[#71717a]" : "font-medium text-[#18181b]"}`}>
-													{item.subject}
+													{displaySubject(item.subject)}
 												</span>
 												{item.flagged && <Star className="h-3 w-3 shrink-0 fill-[#f59e0b] text-[#f59e0b]" />}
 											</div>
@@ -681,7 +756,7 @@ export function App() {
 										<ArrowLeft className="h-4 w-4" />
 									</button>
 									<div>
-										<h2 className="text-base font-semibold text-[#18181b]">{selectedMessage.subject}</h2>
+										<h2 className="text-base font-semibold text-[#18181b]">{displaySubject(selectedMessage.subject)}</h2>
 										<div className="mt-1 text-xs text-[#71717a]">
 											<span>{selectedMessage.from}</span>
 											<span className="mx-2">·</span>
@@ -690,21 +765,23 @@ export function App() {
 									</div>
 								</div>
 								<div className="flex items-center gap-1.5">
-									<button
-										type="button"
-										disabled={offline}
-										onClick={() => {
-											setShowCompose(true);
-											setToInput(selectedMessage.from);
-											setSubjectInput(selectedMessage.subject.startsWith("Re:") ? selectedMessage.subject : `Re: ${selectedMessage.subject}`);
-											setReplyToId(selectedMessage.messageId || undefined);
-											setBodyInput("");
-										}}
-										className="rounded-xl bg-[#f4f5f7] p-2 text-[#52525b] hover:bg-[#e4e4e7] disabled:opacity-40"
-										title="回复"
-									>
-										<Reply className="h-4 w-4" />
-									</button>
+									{isNative ? null : (
+										<button
+											type="button"
+											disabled={offline}
+											onClick={() => {
+												setShowCompose(true);
+												setToInput(selectedMessage.from);
+												setSubjectInput(selectedMessage.subject.startsWith("Re:") ? selectedMessage.subject : `Re: ${selectedMessage.subject}`);
+												setReplyToId(selectedMessage.messageId || undefined);
+												setBodyInput("");
+											}}
+											className="rounded-xl bg-[#f4f5f7] p-2 text-[#52525b] hover:bg-[#e4e4e7] disabled:opacity-40"
+											title="回复"
+										>
+											<Reply className="h-4 w-4" />
+										</button>
+									)}
 									<button
 										type="button"
 										disabled={offline}
@@ -735,7 +812,23 @@ export function App() {
 							</div>
 						</div>
 					) : (
-						<div className="flex h-full items-center justify-center text-xs text-[#a1a1aa]">选择一封邮件开始阅读</div>
+						<div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-[#a1a1aa]">
+							{isNative && selectedAccount ? (
+								<>
+									<span>发信到 {selectedAccount.email} 即可在此阅读</span>
+									<button
+										type="button"
+										onClick={() => void copyAddress(selectedAccount.email)}
+										className="inline-flex items-center gap-1 rounded-lg bg-[#f4f5f7] px-2.5 py-1.5 text-[11px] text-[#52525b] hover:bg-[#e4e4e7]"
+									>
+										<Copy className="h-3 w-3" />
+										复制地址
+									</button>
+								</>
+							) : (
+								<span>选择一封邮件开始阅读</span>
+							)}
+						</div>
 					)}
 				</main>
 			</div>

@@ -57,6 +57,11 @@ app.get("/api/mail/ws", async (c) => {
 	return stub.fetch(c.req.raw);
 });
 
+app.get("/api/mail/ws/native", async (c) => {
+	const stub = getNativeStub(c.env, c.get("user").username);
+	return stub.fetch(c.req.raw);
+});
+
 app.get("/api/mail/accounts", async (c) => {
 	const user = c.get("user");
 	const stub = getMailStub(c.env, user.sub);

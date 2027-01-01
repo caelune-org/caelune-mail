@@ -22,6 +22,10 @@ export function parseMailboxLocalPart(to: string): string | null {
 	return local;
 }
 
+export function toStoredBlob(raw: Uint8Array): ArrayBuffer {
+	return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+}
+
 export function isNativeAccount(accountId: string): boolean {
 	return accountId === NATIVE_ID;
 }
